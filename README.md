@@ -24,6 +24,7 @@ Mushin is a **GitHub App** implemented as a **Cloudflare Worker** that automatic
 Mushin listens for GitHub webhook events and automatically merges Dependabot PRs based on configurable rules. It supports:
 
 - **Semver-level gating** — only auto-merge patch, minor, or major updates.
+- **Optional semver labels** — label Dependabot PRs with their highest update level, independently of CI and merging.
 - **Multi-source configuration** — GitHub custom properties (org/repo level), `.github/mushin.yml`, and PR labels, with label overrides taking highest precedence.
 - **CI gate** — only merges when all required checks pass; neutral check-run conclusions are treated as non-blocking.
 - **Unknown update type handling** — posts an informative PR comment with upsert logic (no duplicate comments) when Dependabot metadata cannot be parsed.
@@ -36,8 +37,8 @@ Mushin listens for GitHub webhook events and automatically merges Dependabot PRs
 2. Mushin validates the HMAC-SHA256 signature using the configured webhook secret.
 3. For Dependabot PRs, Mushin:
    - Resolves configuration from custom properties → `.github/mushin.yml` → PR labels.
-   - Checks that all CI checks are passing.
-   - Parses the Dependabot commit message to determine the semver update type.
+   - Optionally labels the PR with its highest semver update type, without waiting for CI.
+   - Checks that all CI checks are passing and determines the semver update type.
    - Merges the PR if the update type is within the configured limit.
    - Comments on the PR if the update type cannot be determined (with upsert to avoid duplicates).
 
@@ -55,7 +56,7 @@ Mushin listens for GitHub webhook events and automatically merges Dependabot PRs
 
 | Permission      | Access       | Reason                                                 |
 | --------------- | ------------ | ------------------------------------------------------ |
-| Pull requests   | Read & Write | Read PR data, merge PRs, comment                       |
+| Pull requests   | Read & Write | Read PR data, merge PRs, comment, and manage PR labels |
 | Contents        | Read & Write | Read `.github/mushin.yml` and perform the merge commit |
 | Checks          | Read         | Verify CI checks before merging                        |
 | Commit statuses | Read         | Verify commit status before merging                    |
@@ -63,11 +64,11 @@ Mushin listens for GitHub webhook events and automatically merges Dependabot PRs
 
 ### Required Webhook Events
 
-| Event          | Reason                                              |
-| -------------- | --------------------------------------------------- |
-| `pull_request` | Triggered when a PR is opened, reopened, or updated |
-| `check_suite`  | Triggered when a suite of CI checks completes       |
-| `check_run`    | Triggered when an individual CI check completes     |
+| Event          | Reason                                                       |
+| -------------- | ------------------------------------------------------------ |
+| `pull_request` | Triggered when a PR is opened, reopened, updated, or labeled |
+| `check_suite`  | Triggered when a suite of CI checks completes                |
+| `check_run`    | Triggered when an individual CI check completes              |
 
 ---
 
@@ -150,12 +151,13 @@ Mushin supports three configuration sources, applied with the following preceden
 
 Configure at the organization or repository level via **Settings → Custom properties**.
 
-| Property Name                     | Allowed Values              | Default  | Description                                     |
-| --------------------------------- | --------------------------- | -------- | ----------------------------------------------- |
-| `mushin_highest_version_to_merge` | `patch`, `minor`, `major`   | `minor`  | Highest semver update level to auto-merge       |
-| `mushin_merge_unknown`            | `true`, `false`             | `false`  | Merge PRs when the update type cannot be parsed |
-| `mushin_merge_method`             | `merge`, `squash`, `rebase` | `squash` | Git merge method to use                         |
-| `mushin_skip`                     | `true`, `false`             | `false`  | Skip all Dependabot PRs in this repo            |
+| Property Name                     | Allowed Values              | Default  | Description                                          |
+| --------------------------------- | --------------------------- | -------- | ---------------------------------------------------- |
+| `mushin_highest_version_to_merge` | `patch`, `minor`, `major`   | `minor`  | Highest semver update level to auto-merge            |
+| `mushin_merge_unknown`            | `true`, `false`             | `false`  | Merge PRs when the update type cannot be parsed      |
+| `mushin_merge_method`             | `merge`, `squash`, `rebase` | `squash` | Git merge method to use                              |
+| `mushin_skip`                     | `true`, `false`             | `false`  | Skip all Dependabot PRs in this repo                 |
+| `mushin_label_semver`             | `true`, `false`             | `false`  | Label Dependabot PRs with their highest update level |
 
 ### Repo Config File (`.github/mushin.yml`)
 
@@ -179,6 +181,10 @@ merge_method: squash
 # Set to true to disable Mushin for this repository entirely.
 # Default: false
 skip: false
+
+# Label Dependabot PRs with their highest semver update level.
+# Default: false
+label_semver: false
 ```
 
 ### PR Label Overrides
@@ -187,7 +193,7 @@ Add labels directly to a Dependabot PR to override configuration on a per-PR bas
 
 | Label                  | Effect                                                                 |
 | ---------------------- | ---------------------------------------------------------------------- |
-| `mushin:skip`          | Mushin will not attempt to merge this PR                               |
+| `mushin:skip`          | Mushin will not merge or label this PR                                 |
 | `mushin:merge-unknown` | Merge even if the semver update type cannot be determined              |
 | `mushin:merge-major`   | Allow major updates for this PR (overrides `highest_version_to_merge`) |
 | `mushin:merge-minor`   | Allow up to minor updates for this PR                                  |
@@ -203,6 +209,25 @@ PR labels  >  .github/mushin.yml  >  GitHub custom properties  >  built-in defau
 
 ## Behavior
 
+### Semver labels
+
+Set `label_semver: true` or the `mushin_label_semver` custom property to `true` to enable labeling.
+Create the repository labels `major`, `minor`, and `patch` first. Mushin uses the highest recognized update
+level for grouped updates, adds the matching label, and removes the other two. If the level is unknown,
+it removes all three. Other labels are left untouched.
+
+Labeling applies only to open Dependabot PRs, including drafts, and runs on PR events without waiting
+for CI or merge eligibility. `skip: true` and `mushin:skip` disable labeling as well as merging;
+disabling labeling or skipping a PR leaves any existing semver labels unchanged. Labels are reconciled
+when a PR is opened, reopened, synchronized, marked ready, edited, labeled, or unlabeled.
+
+An `opened` or `synchronize` workflow can start before Mushin adds or updates the label, and its event
+snapshot may therefore have no label or an outdated one. Workflows using these labels should also handle
+the `pull_request` `labeled` event and account for updates where the correct label is already present.
+Do not assume the initial event snapshot reflects Mushin's eventual label. Labeling does not wait for
+label-triggered checks to register before merge evaluation; use required checks and branch protection
+without an app bypass if those checks must block merging.
+
 ### When Mushin merges a PR
 
 Mushin will merge a Dependabot PR when **all** of the following are true:
@@ -215,7 +240,7 @@ Mushin will merge a Dependabot PR when **all** of the following are true:
 
 ### When Mushin skips a PR
 
-- `skip: true` is configured (via custom property, YAML, or `mushin:skip` label).
+- `skip: true` is configured (via custom property, YAML, or `mushin:skip` label); labeling is also skipped.
 - The PR is a draft.
 - The PR author is not `dependabot[bot]`.
 - CI checks have not yet passed or have failed.

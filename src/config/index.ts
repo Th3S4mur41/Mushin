@@ -42,6 +42,9 @@ function configFromCustomProperties(props: GitHubCustomProperty[]): Partial<Mush
 	const skip = parseBool(map['mushin_skip']);
 	if (skip !== undefined) result.skip = skip;
 
+	const labelSemver = parseBool(map['mushin_label_semver']);
+	if (labelSemver !== undefined) result.labelSemver = labelSemver;
+
 	return result;
 }
 
@@ -75,6 +78,13 @@ function configFromYAML(content: string): Partial<MushinConfig> {
 	else if (typeof skip === 'string') {
 		const b = parseBool(skip);
 		if (b !== undefined) result.skip = b;
+	}
+
+	const labelSemver = parsed['label_semver'];
+	if (typeof labelSemver === 'boolean') result.labelSemver = labelSemver;
+	else if (typeof labelSemver === 'string') {
+		const b = parseBool(labelSemver);
+		if (b !== undefined) result.labelSemver = b;
 	}
 
 	return result;

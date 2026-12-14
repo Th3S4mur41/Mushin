@@ -1,11 +1,54 @@
 import { parse } from 'fetch-metadata/src/dependabot/update_metadata';
 import { buildUnknownTypeMessage, upsertStatusComment } from './comment';
 import { resolveConfig } from './config/index';
+import type { MushinConfig } from './config/types';
 import type { GitHubClient } from './github/api';
 import type { GitHubCommitStatus, GitHubPR } from './github/types';
-import { getHighestUpdateType, isUpdateLevelAllowed } from './update-type';
+import { getHighestUpdateType, isUpdateLevelAllowed, type SemverLevel } from './update-type';
 
 const DEPENDABOT_LOGIN = 'dependabot[bot]';
+const SEMVER_LABELS: SemverLevel[] = ['major', 'minor', 'patch'];
+
+async function getPullRequestUpdateType(
+	client: GitHubClient,
+	owner: string,
+	repo: string,
+	pr: GitHubPR,
+	requireCommits = false,
+): Promise<SemverLevel | undefined> {
+	let commitMessage = pr.title;
+	try {
+		const commits = await client.getPRCommits(owner, repo, pr.number);
+		if (commits.length > 0) {
+			commitMessage = commits[commits.length - 1].commit.message;
+		}
+	} catch (err) {
+		if (requireCommits) throw err;
+		// Fall back to the PR title, as in merge evaluation.
+	}
+
+	const dependencies = await parse(commitMessage, pr.body ?? '', pr.head.ref, pr.base.ref);
+	return getHighestUpdateType(dependencies);
+}
+
+async function reconcileSemverLabels(
+	client: GitHubClient,
+	owner: string,
+	repo: string,
+	pr: GitHubPR,
+	highestType: SemverLevel | undefined,
+): Promise<void> {
+	const names = pr.labels.map((label) => label.name);
+	for (const name of names) {
+		const normalized = name.toLowerCase();
+		if (SEMVER_LABELS.some((label) => label === normalized) && normalized !== highestType) {
+			await client.removePRLabel(owner, repo, pr.number, name);
+		}
+	}
+	if (highestType && !names.some((name) => name.toLowerCase() === highestType)) {
+		await client.addPRLabel(owner, repo, pr.number, highestType);
+	}
+}
 
 /**
  * Determines whether all required checks for a PR head SHA are passing.
@@ -43,14 +86,14 @@ export async function evaluatePullRequest(
 	client: GitHubClient,
 	repo: Record<string, unknown>,
 	prData: Record<string, unknown>,
+	options: { label?: boolean; merge?: boolean } = {},
 ): Promise<void> {
 	const owner = (repo.owner as { login: string }).login;
 	const repoName = repo.name as string;
 	const pr = prData as unknown as GitHubPR;
 
-	// Only act on open, non-draft PRs by dependabot
+	// Only act on open PRs by Dependabot.
 	if (pr.state !== 'open') return;
-	if (pr.draft) return;
 	if (pr.user.login !== DEPENDABOT_LOGIN) return;
 
 	const config = await resolveConfig(client, owner, repoName, pr.labels);
@@ -61,6 +104,40 @@ export async function evaluatePullRequest(
 		return;
 	}
 
+	let updateType: Promise<SemverLevel | undefined> | undefined;
+	let labelError: unknown;
+	let labelFailed = false;
+	if (options.label && config.labelSemver) {
+		try {
+			updateType = getPullRequestUpdateType(client, owner, repoName, pr, true);
+			await reconcileSemverLabels(client, owner, repoName, pr, await updateType);
+		} catch (err) {
+			updateType = undefined;
+			labelFailed = true;
+			labelError = err;
+			console.error(`[mushin] Failed to label PR ${owner}/${repoName}#${pr.number}:`, err);
+		}
+	}
+
+	if (options.merge !== false && !pr.draft) {
+		try {
+			await evaluateMerge(client, owner, repoName, pr, config, updateType);
+		} catch (err) {
+			if (labelFailed) throw new AggregateError([labelError, err], 'Labeling and merge evaluation failed');
+			throw err;
+		}
+	}
+	if (labelFailed) throw labelError;
+}
+
+async function evaluateMerge(
+	client: GitHubClient,
+	owner: string,
+	repoName: string,
+	pr: GitHubPR,
+	config: MushinConfig,
+	updateType?: Promise<SemverLevel | undefined>,
+): Promise<void> {
 	// Check required checks
 	const checksOK = await areChecksPassing(client, owner, repoName, pr.head.sha);
 	if (!checksOK) {
@@ -68,22 +145,7 @@ export async function evaluatePullRequest(
 		return;
 	}
 
-	// Get commit message for metadata parsing
-	let commitMessage = pr.title;
-	const body = pr.body ?? '';
-	try {
-		const commits = await client.getPRCommits(owner, repoName, pr.number);
-		if (commits.length > 0) {
-			commitMessage = commits[commits.length - 1].commit.message;
-		}
-	} catch {
-		// Fall back to PR title
-	}
-
-	// Parse Dependabot metadata
-	const dependencies = await parse(commitMessage, body, pr.head.ref, pr.base.ref);
-
-	const highestType = getHighestUpdateType(dependencies);
+	const highestType = await (updateType ?? getPullRequestUpdateType(client, owner, repoName, pr));
 
 	if (highestType === undefined) {
 		if (!config.mergeUnknown) {

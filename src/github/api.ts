@@ -4,6 +4,7 @@ import type {
 	GitHubCommit,
 	GitHubCommitStatus,
 	GitHubCustomProperty,
+	GitHubLabel,
 	GitHubPR,
 } from './types';
 
@@ -12,6 +13,8 @@ const GITHUB_API = 'https://api.github.com';
 export interface GitHubClient {
 	getPR(owner: string, repo: string, prNumber: number): Promise<GitHubPR | null>;
 	getPRCommits(owner: string, repo: string, prNumber: number): Promise<GitHubCommit[]>;
+	addPRLabel(owner: string, repo: string, prNumber: number, label: string): Promise<void>;
+	removePRLabel(owner: string, repo: string, prNumber: number, label: string): Promise<void>;
 	getPRComments(owner: string, repo: string, prNumber: number): Promise<GitHubComment[]>;
 	createComment(owner: string, repo: string, prNumber: number, body: string): Promise<GitHubComment>;
 	updateComment(owner: string, repo: string, commentId: number, body: string): Promise<void>;
@@ -58,6 +61,19 @@ export function createGitHubClient(token: string): GitHubClient {
 
 		async getPRCommits(owner, repo, prNumber) {
 			return request<GitHubCommit[]>('GET', `/repos/${owner}/${repo}/pulls/${prNumber}/commits?per_page=1`);
+		},
+
+		async addPRLabel(owner, repo, prNumber, label) {
+			const labels = await request<GitHubLabel[]>('POST', `/repos/${owner}/${repo}/issues/${prNumber}/labels`, {
+				labels: [label],
+			});
+			if (!labels.some((item) => item.name.toLowerCase() === label.toLowerCase())) {
+				throw new Error(`GitHub did not add label "${label}" to ${owner}/${repo}#${prNumber}`);
+			}
+		},
+
+		async removePRLabel(owner, repo, prNumber, label) {
+			await request('DELETE', `/repos/${owner}/${repo}/issues/${prNumber}/labels/${encodeURIComponent(label)}`);
 		},
 
 		async getPRComments(owner, repo, prNumber) {

@@ -9,11 +9,14 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../src/github/auth', () => ({ getInstallationToken: vi.fn().mockResolvedValue('token') }));
 vi.mock('../src/github/api', () => ({ createGitHubClient: vi.fn(() => ({ getPR: mocks.getPR })) }));
-vi.mock('../src/merge', () => ({ evaluatePullRequest: mocks.evaluate }));
+vi.mock('../src/merge', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../src/merge')>();
+	return { ...actual, evaluatePullRequest: mocks.evaluate };
+});
 
 const env: Env = { GITHUB_APP_ID: '1', GITHUB_PRIVATE_KEY: 'key', GITHUB_WEBHOOK_SECRET: 'secret' };
 const repo = { owner: { login: 'owner' }, name: 'repo' };
-const pr = { number: 42, labels: [] };
+const pr = { number: 42, state: 'open', user: { login: 'dependabot[bot]' }, labels: [] };
 
 async function webhook(event: string, payload: object): Promise<Response> {
 	const body = JSON.stringify({ installation: { id: 1 }, repository: repo, ...payload });
@@ -47,10 +50,24 @@ describe('pull request webhook routing', () => {
 	);
 
 	it.each(['labeled', 'unlabeled', 'edited'])('reconciles latest state without merging on %s', async (action) => {
-		const response = await webhook('pull_request', { action, pull_request: { number: 42 } });
+		const currentPR = { ...pr, labels: [{ name: 'current' }] };
+		mocks.getPR.mockResolvedValueOnce(currentPR);
+		const response = await webhook('pull_request', { action, pull_request: pr });
 		expect(response.status).toBe(200);
 		expect(mocks.getPR).toHaveBeenCalledWith('owner', 'repo', 42);
-		expect(mocks.evaluate).toHaveBeenCalledWith(expect.anything(), repo, pr, { label: true, merge: false });
+		expect(mocks.evaluate).toHaveBeenCalledWith(expect.anything(), repo, currentPR, { label: true, merge: false });
+	});
+
+	it.each(['labeled', 'unlabeled', 'edited'])('ignores non-Dependabot or closed PRs on %s', async (action) => {
+		for (const ignored of [
+			{ ...pr, user: { login: 'human' } },
+			{ ...pr, state: 'closed' },
+		]) {
+			const response = await webhook('pull_request', { action, pull_request: ignored });
+			expect(response.status).toBe(200);
+		}
+		expect(mocks.getPR).not.toHaveBeenCalled();
+		expect(mocks.evaluate).not.toHaveBeenCalled();
 	});
 
 	it('does not request label reconciliation on check completion', async () => {

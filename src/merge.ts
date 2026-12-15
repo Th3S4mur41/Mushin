@@ -11,6 +11,10 @@ const DEPENDABOT_ID = 49699333;
 const GITHUB_WEB_FLOW_ID = 19864447;
 const SEMVER_LABELS: SemverLevel[] = ['major', 'minor', 'patch'];
 
+export function isOpenDependabotPullRequest(pr: Pick<GitHubPR, 'state' | 'user'>): boolean {
+	return pr.state === 'open' && pr.user.login === DEPENDABOT_LOGIN;
+}
+
 async function getPullRequestUpdateType(pr: GitHubPR, commitMessage: string): Promise<SemverLevel | undefined> {
 	const dependencies = await parse(commitMessage, pr.body ?? '', pr.head.ref, pr.base.ref);
 	return getHighestUpdateType(dependencies);
@@ -128,8 +132,7 @@ export async function evaluatePullRequest(
 	const pr = prData as unknown as GitHubPR;
 
 	// Only act on open PRs by Dependabot.
-	if (pr.state !== 'open') return;
-	if (pr.user.login !== DEPENDABOT_LOGIN) return;
+	if (!isOpenDependabotPullRequest(pr)) return;
 
 	const config = await resolveConfig(client, owner, repoName, pr.labels);
 

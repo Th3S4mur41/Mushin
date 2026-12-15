@@ -6,6 +6,8 @@ function makeClient(overrides: Partial<GitHubClient> = {}): GitHubClient {
 	return {
 		getPR: vi.fn(),
 		getPRCommits: vi.fn(),
+		addPRLabel: vi.fn(),
+		removePRLabel: vi.fn(),
 		getPRComments: vi.fn().mockResolvedValue([]),
 		createComment: vi.fn().mockResolvedValue({ id: 1, body: '', user: { login: 'mushin[bot]' } }),
 		updateComment: vi.fn().mockResolvedValue(undefined),

@@ -10,6 +10,8 @@ export interface MushinConfig {
 	mergeMethod: MergeMethod;
 	/** Skip this PR entirely. Default: false */
 	skip: boolean;
+	/** Label Dependabot PRs with their highest semver update level. Default: false */
+	labelSemver: boolean;
 }
 
 export const DEFAULT_CONFIG: MushinConfig = {
@@ -17,4 +19,5 @@ export const DEFAULT_CONFIG: MushinConfig = {
 	mergeUnknown: false,
 	mergeMethod: 'squash',
 	skip: false,
+	labelSemver: false,
 };

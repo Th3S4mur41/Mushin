@@ -101,7 +101,7 @@ The Dependabot metadata parser did not return a recognisable update category
 
 ### How to resolve
 
-1. **Wait** — if the PR was just opened, Dependabot may update the description shortly.
+1. **Inspect** — check the head commit for Dependabot dependency metadata.
 2. **Override via label** — add the label \`mushin:merge-unknown\` to this PR
    to instruct Mushin to merge regardless of unknown update type.
 3. **Override via config** — set \`merge_unknown: true\` in \`.github/mushin.yml\`

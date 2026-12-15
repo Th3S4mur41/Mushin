@@ -1,7 +1,8 @@
 import { createGitHubClient } from './github/api';
 import { getInstallationToken } from './github/auth';
+import type { GitHubPR } from './github/types';
 import type { Env } from './index';
-import { evaluatePullRequest } from './merge';
+import { evaluatePullRequest, isOpenDependabotPullRequest } from './merge';
 
 /**
  * Verifies the GitHub webhook HMAC-SHA256 signature.
@@ -69,7 +70,17 @@ export async function handleWebhook(request: Request, env: Env): Promise<Respons
 			if (['opened', 'reopened', 'synchronize', 'ready_for_review'].includes(action)) {
 				const pr = payload.pull_request as Record<string, unknown>;
 				const repo = payload.repository as Record<string, unknown>;
-				await evaluatePullRequest(client, repo, pr);
+				await evaluatePullRequest(client, repo, pr, { label: true });
+			} else if (['labeled', 'unlabeled', 'edited'].includes(action)) {
+				const pr = payload.pull_request as Pick<GitHubPR, 'number' | 'state' | 'user'>;
+				if (!isOpenDependabotPullRequest(pr)) return new Response('OK', { status: 200 });
+				const repo = payload.repository as Record<string, unknown>;
+				const fullPR = await client.getPR((repo.owner as { login: string }).login, repo.name as string, pr.number);
+				if (!fullPR) throw new Error(`Could not fetch PR ${pr.number} for label reconciliation`);
+				await evaluatePullRequest(client, repo, fullPR as unknown as Record<string, unknown>, {
+					label: true,
+					merge: false,
+				});
 			}
 		} else if (event === 'check_suite' && payload.action === 'completed') {
 			const checkSuite = payload.check_suite as Record<string, unknown>;

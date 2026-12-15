@@ -7,6 +7,8 @@ function makeClient(overrides: Partial<GitHubClient> = {}): GitHubClient {
 	return {
 		getPR: vi.fn(),
 		getPRCommits: vi.fn(),
+		addPRLabel: vi.fn(),
+		removePRLabel: vi.fn(),
 		getPRComments: vi.fn(),
 		createComment: vi.fn(),
 		updateComment: vi.fn(),
@@ -85,6 +87,26 @@ describe('resolveConfig', () => {
 		});
 		const config = await resolveConfig(client, 'owner', 'repo', []);
 		expect(config.highestVersionToMerge).toBe(DEFAULT_CONFIG.highestVersionToMerge);
+	});
+
+	it('defaults semver labeling to off and applies YAML over custom properties', async () => {
+		const defaults = await resolveConfig(makeClient(), 'owner', 'repo', []);
+		expect(defaults.labelSemver).toBe(false);
+
+		const client = makeClient({
+			getRepoCustomProperties: vi.fn().mockResolvedValue([{ property_name: 'mushin_label_semver', value: 'true' }]),
+			getFileContent: vi.fn().mockResolvedValue('label_semver: false'),
+		});
+		expect((await resolveConfig(client, 'owner', 'repo', [])).labelSemver).toBe(false);
+	});
+
+	it('enables semver labeling from either configuration source', async () => {
+		const propertyClient = makeClient({
+			getRepoCustomProperties: vi.fn().mockResolvedValue([{ property_name: 'mushin_label_semver', value: 'true' }]),
+		});
+		const yamlClient = makeClient({ getFileContent: vi.fn().mockResolvedValue('label_semver: true') });
+		expect((await resolveConfig(propertyClient, 'owner', 'repo', [])).labelSemver).toBe(true);
+		expect((await resolveConfig(yamlClient, 'owner', 'repo', [])).labelSemver).toBe(true);
 	});
 
 	it('repo YAML overrides custom properties', async () => {

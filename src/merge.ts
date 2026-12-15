@@ -72,7 +72,12 @@ async function reconcileSemverLabels(
 	for (const name of names) {
 		const normalized = name.toLowerCase();
 		if (SEMVER_LABELS.some((label) => label === normalized) && normalized !== highestType) {
-			await client.removePRLabel(owner, repo, pr.number, name);
+			try {
+				await client.removePRLabel(owner, repo, pr.number, name);
+			} catch (err) {
+				const current = await client.getPR(owner, repo, pr.number);
+				if (!current || current.labels.some((label) => label.name.toLowerCase() === normalized)) throw err;
+			}
 		}
 	}
 	if (highestType && !names.some((name) => name.toLowerCase() === highestType)) {

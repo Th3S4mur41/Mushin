@@ -14,6 +14,7 @@ export interface GitHubPR {
 	body: string | null;
 	state: string;
 	draft: boolean;
+	commits?: number;
 	user: { login: string };
 	head: { ref: string; sha: string };
 	base: { ref: string; repo: GitHubRepo };
@@ -23,7 +24,10 @@ export interface GitHubPR {
 }
 
 export interface GitHubCommit {
-	commit: { message: string };
+	sha: string;
+	author: { login: string; id: number } | null;
+	committer: { login: string; id: number } | null;
+	commit: { message: string; verification: { verified: boolean } };
 }
 
 export interface GitHubComment {

@@ -220,6 +220,11 @@ Labeling applies only to open Dependabot PRs, including drafts, and runs on PR e
 for CI or merge eligibility. `skip: true` and `mushin:skip` disable labeling as well as merging;
 disabling labeling or skipping a PR leaves any existing semver labels unchanged. Labels are reconciled
 when a PR is opened, reopened, synchronized, marked ready, edited, labeled, or unlabeled.
+Mushin reads metadata from the head commit and only labels PRs whose commits are all verified,
+authored by Dependabot, and committed by Dependabot or GitHub's `web-flow` account. It cannot
+verify PRs with more than 250 commits, the GitHub API limit.
+For multi-commit PRs, the head commit's metadata must describe the full update; Mushin does not
+aggregate metadata from earlier commits.
 
 An `opened` or `synchronize` workflow can start before Mushin adds or updates the label, and its event
 snapshot may therefore have no label or an outdated one. Workflows using these labels should also handle
@@ -234,15 +239,18 @@ Mushin will merge a Dependabot PR when **all** of the following are true:
 
 1. The PR is open and not a draft.
 2. The PR author is `dependabot[bot]`.
-3. The `skip` configuration is `false`.
-4. All CI checks are complete with no failing conclusions, and any legacy commit statuses are not pending or failing. Neutral check-run conclusions are allowed.
-5. The semver update type (patch / minor / major) is within the configured `highest_version_to_merge` limit, **or** `merge_unknown` is `true` when the type is unknown.
+3. Every PR commit is authored by Dependabot, committed by Dependabot or GitHub's `web-flow` account, and has a verified signature.
+4. The `skip` configuration is `false`.
+5. All CI checks are complete with no failing conclusions, and any legacy commit statuses are not pending or failing. Neutral check-run conclusions are allowed.
+6. The semver update type (patch / minor / major) is within the configured `highest_version_to_merge` limit, **or** `merge_unknown` is `true` when the type is unknown.
 
 ### When Mushin skips a PR
 
 - `skip: true` is configured (via custom property, YAML, or `mushin:skip` label); labeling is also skipped.
 - The PR is a draft.
 - The PR author is not `dependabot[bot]`.
+- Any commit is not authored by `dependabot[bot]`, is committed by an untrusted account, or does not have a verified signature.
+- The complete commit list cannot be verified, including PRs with more than 250 commits.
 - CI checks have not yet passed or have failed.
 - The update type exceeds `highest_version_to_merge` (e.g. a major update when limit is `minor`).
 

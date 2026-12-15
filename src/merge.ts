@@ -7,28 +7,58 @@ import type { GitHubCommitStatus, GitHubPR } from './github/types';
 import { getHighestUpdateType, isUpdateLevelAllowed, type SemverLevel } from './update-type';
 
 const DEPENDABOT_LOGIN = 'dependabot[bot]';
+const DEPENDABOT_ID = 49699333;
+const GITHUB_WEB_FLOW_ID = 19864447;
 const SEMVER_LABELS: SemverLevel[] = ['major', 'minor', 'patch'];
 
-async function getPullRequestUpdateType(
+async function getPullRequestUpdateType(pr: GitHubPR, commitMessage: string): Promise<SemverLevel | undefined> {
+	const dependencies = await parse(commitMessage, pr.body ?? '', pr.head.ref, pr.base.ref);
+	return getHighestUpdateType(dependencies);
+}
+
+async function getVerifiedHeadMessage(
 	client: GitHubClient,
 	owner: string,
 	repo: string,
 	pr: GitHubPR,
-	requireCommits = false,
-): Promise<SemverLevel | undefined> {
-	let commitMessage = pr.title;
-	try {
-		const commits = await client.getPRCommits(owner, repo, pr.number);
-		if (commits.length > 0) {
-			commitMessage = commits[commits.length - 1].commit.message;
+): Promise<string | undefined> {
+	let commitCount = pr.commits;
+	if (commitCount === undefined) {
+		const current = await client.getPR(owner, repo, pr.number);
+		if (!current || current.head.sha !== pr.head.sha) {
+			throw new Error(`Could not verify current PR state for ${owner}/${repo}#${pr.number}`);
 		}
-	} catch (err) {
-		if (requireCommits) throw err;
-		// Fall back to the PR title, as in merge evaluation.
+		commitCount = current.commits;
 	}
-
-	const dependencies = await parse(commitMessage, pr.body ?? '', pr.head.ref, pr.base.ref);
-	return getHighestUpdateType(dependencies);
+	// GitHub's PR commits endpoint returns at most 250 commits.
+	if (!Number.isInteger(commitCount) || !commitCount || commitCount > 250) {
+		throw new Error(`Cannot verify commit count for ${owner}/${repo}#${pr.number}: ${commitCount}`);
+	}
+	const commits = await client.getPRCommits(owner, repo, pr.number);
+	const head = commits.find((commit) => commit.sha === pr.head.sha);
+	if (commits.length !== commitCount || new Set(commits.map((commit) => commit.sha)).size !== commitCount || !head) {
+		throw new Error(`Incomplete or changed commit list for ${owner}/${repo}#${pr.number}`);
+	}
+	if (
+		commits.some((commit) => {
+			const author = commit.author;
+			const committer = commit.committer;
+			// GitHub signs Dependabot's commits as web-flow; a verified signature alone does not identify the author.
+			const trustedCommitter =
+				(committer?.login === DEPENDABOT_LOGIN && committer.id === DEPENDABOT_ID) ||
+				(committer?.login === 'web-flow' && committer.id === GITHUB_WEB_FLOW_ID);
+			return (
+				author?.login !== DEPENDABOT_LOGIN ||
+				author.id !== DEPENDABOT_ID ||
+				!trustedCommitter ||
+				!commit.commit.verification?.verified
+			);
+		})
+	) {
+		console.log(`[mushin] Skipping PR ${owner}/${repo}#${pr.number}: not all commits are verified Dependabot commits`);
+		return undefined;
+	}
+	return head.commit.message;
 }
 
 async function reconcileSemverLabels(
@@ -104,12 +134,19 @@ export async function evaluatePullRequest(
 		return;
 	}
 
+	const shouldLabel = options.label && config.labelSemver;
+	const shouldMerge = options.merge !== false && !pr.draft;
+	if (!shouldLabel && !shouldMerge) return;
+
+	const commitMessage = await getVerifiedHeadMessage(client, owner, repoName, pr);
+	if (commitMessage === undefined) return;
+
 	let updateType: Promise<SemverLevel | undefined> | undefined;
 	let labelError: unknown;
 	let labelFailed = false;
-	if (options.label && config.labelSemver) {
+	if (shouldLabel) {
 		try {
-			updateType = getPullRequestUpdateType(client, owner, repoName, pr, true);
+			updateType = getPullRequestUpdateType(pr, commitMessage);
 			await reconcileSemverLabels(client, owner, repoName, pr, await updateType);
 		} catch (err) {
 			updateType = undefined;
@@ -119,9 +156,9 @@ export async function evaluatePullRequest(
 		}
 	}
 
-	if (options.merge !== false && !pr.draft) {
+	if (shouldMerge) {
 		try {
-			await evaluateMerge(client, owner, repoName, pr, config, updateType);
+			await evaluateMerge(client, owner, repoName, pr, config, commitMessage, updateType);
 		} catch (err) {
 			if (labelFailed) throw new AggregateError([labelError, err], 'Labeling and merge evaluation failed');
 			throw err;
@@ -136,6 +173,7 @@ async function evaluateMerge(
 	repoName: string,
 	pr: GitHubPR,
 	config: MushinConfig,
+	commitMessage: string,
 	updateType?: Promise<SemverLevel | undefined>,
 ): Promise<void> {
 	// Check required checks
@@ -145,7 +183,7 @@ async function evaluateMerge(
 		return;
 	}
 
-	const highestType = await (updateType ?? getPullRequestUpdateType(client, owner, repoName, pr));
+	const highestType = await (updateType ?? getPullRequestUpdateType(pr, commitMessage));
 
 	if (highestType === undefined) {
 		if (!config.mergeUnknown) {

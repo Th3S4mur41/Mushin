@@ -60,7 +60,15 @@ export function createGitHubClient(token: string): GitHubClient {
 		},
 
 		async getPRCommits(owner, repo, prNumber) {
-			return request<GitHubCommit[]>('GET', `/repos/${owner}/${repo}/pulls/${prNumber}/commits?per_page=1`);
+			const commits: GitHubCommit[] = [];
+			for (let page = 1; ; page++) {
+				const batch = await request<GitHubCommit[]>(
+					'GET',
+					`/repos/${owner}/${repo}/pulls/${prNumber}/commits?per_page=100&page=${page}`,
+				);
+				commits.push(...batch);
+				if (batch.length < 100) return commits;
+			}
 		},
 
 		async addPRLabel(owner, repo, prNumber, label) {
